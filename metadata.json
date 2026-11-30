@@ -1,0 +1,6 @@
+{
+  "name": "新恩智能工程作业端",
+  "description": "新恩智能项目任务与工时绩效系统：支持一机一码扫码入项、前置齐套工序申领、现场开工连续计时、异常中断挂起上报、完工留痕双人复核及个人工时绩效分析。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
