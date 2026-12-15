@@ -21,7 +21,45 @@ export type AppView =
   | 'timer'
   | 'interrupt'
   | 'profile'
-  | 'approval';
+  | 'approval'
+  | 'executive'
+  | 'admin';
+
+export type UserRoleType =
+  | 'project_lead'
+  | 'production_supervisor'
+  | 'electrical_supervisor'
+  | 'employee'
+  | 'executive'
+  | 'admin';
+
+export interface UserAccount {
+  id: string;
+  username: string;
+  password: string;
+  name: string;
+  avatarChar: string;
+  roleType: UserRoleType;
+  roleGroupLabel: string;
+  selectLabel: string;
+  specialtyRole: string;
+  employeeId: string;
+  department: string;
+  scope: string;
+  workshopRank: string;
+  monthlyTargetHours: number;
+  baseMonthlyHours: number;
+  baseAttendanceDays: number;
+  baseCompletedCount: number;
+}
+
+export interface RoleMenuItem {
+  id: AppView;
+  label: string;
+  mobileLabel: string;
+  description: string;
+  badgeType?: 'claimable' | 'execution' | 'approval';
+}
 
 export type ExecutionTab = 'active_or_suspended' | 'pending_start' | 'completed';
 export type ClaimFilterTab = 'role_match' | 'all_released' | 'cross_role';
@@ -119,6 +157,7 @@ export interface SessionHistoryItem {
   isInterrupt: boolean;
   summary: string;
   hours: number;
+  affectedComponents?: string[];
 }
 
 export interface ProcessTask {
@@ -149,8 +188,61 @@ export interface ProcessTask {
   suspendReasonCategory?: InterruptCategoryId;
   suspendReasonDetail?: string;
   expectedResumeTime?: string;
+  affectedComponents?: string[];
   photos: PhotoEvidence[];
   historySessions: SessionHistoryItem[];
+}
+
+export interface AiHandoffSummary {
+  previousRoundsSummary: string;
+  lastInterruptReason: string;
+  stuckComponentOrNode: string;
+  nextShiftChecklist: string[];
+  riskLevel: 'high' | 'medium' | 'low';
+}
+
+export interface AiNormalizedInterrupt {
+  recommendedCategory: InterruptCategoryId;
+  normalizedDetail: string;
+  affectedComponentTags: string[];
+  suggestedResumeTime: string;
+  clarificationNote: string;
+}
+
+export interface AiApprovalAssist {
+  reviewRecommendation: 'approve' | 'caution' | 'reject_suggested';
+  reviewPoints: string[];
+  urgingRecipient: string;
+  urgingMessage: string;
+  nextActionTip: string;
+}
+
+export interface AiWorkloadRiskItem {
+  title: string;
+  involvedPersonOrRole: string;
+  projectLabel: string;
+  severity: 'high' | 'medium';
+  suggestion: string;
+  targetView: 'approval' | 'execution';
+}
+
+export interface AiWorkloadForecast {
+  overallRisk: 'high' | 'medium' | 'low';
+  headline: string;
+  risks: AiWorkloadRiskItem[];
+  scopeNote: string;
+}
+
+export interface AiTimerCheckResult {
+  varianceStatus: 'within_quota' | 'warning_near_quota' | 'over_quota';
+  varianceSummary: string;
+  photoChecklistTip: string;
+  suggestedCompletionNote: string;
+}
+
+export interface AiClaimTipsResult {
+  pitfallTips: string[];
+  toolAndKitCheck: string;
 }
 
 export interface PunchRecord {

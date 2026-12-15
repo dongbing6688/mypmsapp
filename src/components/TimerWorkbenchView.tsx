@@ -1,16 +1,20 @@
 import React, { useState } from 'react';
 import {
+  AlertTriangle,
   Camera,
+  Check,
   CheckCircle2,
+  Copy,
   History,
   Image as ImageIcon,
   PauseCircle,
   Play,
+  Sparkles,
   Square,
   Timer,
   Trash2,
 } from 'lucide-react';
-import { PhotoEvidence, ProcessTask } from '../types/mes';
+import { AiTimerCheckResult, PhotoEvidence, ProcessTask } from '../types/mes';
 import { formatDurationHMS, getActiveElapsedSeconds } from '../utils/mesLogic';
 
 interface TimerWorkbenchViewProps {
@@ -43,11 +47,70 @@ export const TimerWorkbenchView: React.FC<TimerWorkbenchViewProps> = ({
 }) => {
   const [confirmMessage, setConfirmMessage] = useState<string | null>(null);
   const [photoError, setPhotoError] = useState<string | null>(null);
+  const [timerCheckByTask, setTimerCheckByTask] = useState<Record<string, AiTimerCheckResult>>({});
+  const [aiChecking, setAiChecking] = useState(false);
+  const [aiCheckError, setAiCheckError] = useState<string | null>(null);
+  const [copiedNote, setCopiedNote] = useState(false);
 
   const isRunning = task.status === 'running';
   const isCompleted =
     task.status === 'completed_pending_review' || task.status === 'verified';
   const elapsedSec = getActiveElapsedSeconds(task, nowMs);
+  const currentTimerCheck = timerCheckByTask[task.id] ?? null;
+
+  const handleRunTimerCheck = async () => {
+    setAiChecking(true);
+    setAiCheckError(null);
+    const currentSessionHours = Math.round((elapsedSec / 3600) * 100) / 100;
+    try {
+      const res = await fetch('/api/ai/timer-check', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          currentSessionHours,
+          task: {
+            taskCode: task.taskCode,
+            title: task.title,
+            workRequirement: task.workRequirement,
+            quotaHours: task.quotaHours,
+            loggedHours: task.loggedHours,
+            photos: task.photos.map((p) => p.label),
+            historySessions: task.historySessions,
+          },
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(
+          typeof data?.error === 'string'
+            ? data.error
+            : `AI 完工自检失败 (${res.status})`
+        );
+      }
+      setTimerCheckByTask((prev) => ({
+        ...prev,
+        [task.id]: data as AiTimerCheckResult,
+      }));
+    } catch (err) {
+      setAiCheckError(
+        err instanceof Error ? err.message : 'AI 自检请求失败，请稍后重试'
+      );
+    } finally {
+      setAiChecking(false);
+    }
+  };
+
+  const handleCopyCompletionNote = async (text: string) => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      }
+    } catch {
+      // Clipboard fallback ignored
+    }
+    setCopiedNote(true);
+    window.setTimeout(() => setCopiedNote(false), 2000);
+  };
 
   const handleCapturePhoto = () => {
     if (task.photos.length >= 4) return;
@@ -293,6 +356,108 @@ export const TimerWorkbenchView: React.FC<TimerWorkbenchViewProps> = ({
               </p>
             )}
           </section>
+
+          {/* AI Quota Variance & Completion Self-Check */}
+          {!isCompleted && (
+            <section className="rounded-2xl border border-blue-200 bg-gradient-to-br from-blue-50/75 via-white to-slate-50 p-4 sm:p-5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <Sparkles className="w-4 h-4 text-[#1664FF] shrink-0" />
+                  <h4 className="text-xs sm:text-sm font-bold text-slate-900">
+                    AI 工时偏差与完工留痕自检
+                  </h4>
+                </div>
+                <button
+                  type="button"
+                  data-testid="ai-timer-check-btn"
+                  disabled={aiChecking}
+                  onClick={() => void handleRunTimerCheck()}
+                  className="px-3 py-1.5 rounded-lg bg-[#1664FF] hover:bg-[#1252D6] disabled:opacity-60 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                >
+                  {aiChecking ? '自检中...' : currentTimerCheck ? '重新自检' : '一键自检'}
+                </button>
+              </div>
+
+              {aiCheckError && (
+                <div
+                  role="alert"
+                  className="rounded-xl bg-amber-50 border border-amber-200 p-2.5 flex items-start gap-2 text-xs text-amber-900"
+                >
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <span>{aiCheckError}</span>
+                </div>
+              )}
+
+              {currentTimerCheck ? (
+                <div
+                  data-testid="ai-timer-check-result"
+                  className="space-y-2 rounded-xl bg-white border border-blue-100 p-3"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span
+                      className={`px-2 py-0.5 rounded-md text-[11px] font-bold ${
+                        currentTimerCheck.varianceStatus === 'over_quota'
+                          ? 'bg-rose-50 text-rose-700'
+                          : currentTimerCheck.varianceStatus === 'warning_near_quota'
+                            ? 'bg-amber-50 text-amber-700'
+                            : 'bg-emerald-50 text-emerald-700'
+                      }`}
+                    >
+                      {currentTimerCheck.varianceStatus === 'over_quota'
+                        ? '超出定额提醒'
+                        : currentTimerCheck.varianceStatus === 'warning_near_quota'
+                          ? '临近定额提醒'
+                          : '定额工时受控'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-800 leading-relaxed">
+                    {currentTimerCheck.varianceSummary}
+                  </p>
+                  <p className="text-[11px] text-amber-700 font-medium">
+                    留痕检查: {currentTimerCheck.photoChecklistTip}
+                  </p>
+                  <div className="rounded-lg bg-slate-50 border border-slate-200/70 p-2 space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-slate-500">
+                        规范完工自检备注草稿
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleCopyCompletionNote(
+                            currentTimerCheck.suggestedCompletionNote
+                          )
+                        }
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#1664FF] cursor-pointer"
+                      >
+                        {copiedNote ? (
+                          <>
+                            <Check className="w-3 h-3" />
+                            <span>已复制</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3" />
+                            <span>复制备注</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                    <p className="text-xs text-slate-700">
+                      {currentTimerCheck.suggestedCompletionNote}
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                !aiChecking &&
+                !aiCheckError && (
+                  <p className="text-[11px] text-slate-500">
+                    提交双人复核前可一键核查工时偏差与照片完整度，减少主管复核退回。
+                  </p>
+                )
+              )}
+            </section>
+          )}
 
           {/* Session History (APP-208) */}
           <section className="bg-white rounded-2xl border border-slate-200/90 p-4 sm:p-5 space-y-3">

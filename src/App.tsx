@@ -1,8 +1,11 @@
 import { useEffect, useState } from 'react';
+import { AdminConsoleView } from './components/AdminConsoleView';
 import { AppShell } from './components/AppShell';
 import { ClaimTasksView } from './components/ClaimTasksView';
+import { ExecutiveDashboardView } from './components/ExecutiveDashboardView';
 import { HomeView } from './components/HomeView';
 import { InterruptFormView } from './components/InterruptFormView';
+import { LoginView } from './components/LoginView';
 import { ProfileStatsView } from './components/ProfileStatsView';
 import { ScanResultView } from './components/ScanResultView';
 import { SupervisorApprovalView } from './components/SupervisorApprovalView';
@@ -10,12 +13,12 @@ import { TaskExecutionView } from './components/TaskExecutionView';
 import { TimerWorkbenchView } from './components/TimerWorkbenchView';
 import {
   COMPONENT_UNITS,
+  DEMO_USER_ACCOUNTS,
   INITIAL_APPROVALS,
   INITIAL_PROJECTS,
   INITIAL_PUNCH_RECORDS,
   INITIAL_TASKS,
   INITIAL_WEEKLY_HOURS,
-  SUPERVISOR_PROFILE,
   TECHNICIAN_PROFILE,
 } from './data/seedData';
 import {
@@ -25,16 +28,22 @@ import {
   PhotoEvidence,
   ProcessTask,
   PunchRecord,
+  UserAccount,
   WeeklyDayHours,
 } from './types/mes';
 import {
   approveApprovalItem,
+  buildSupervisorProfileFromUser,
+  buildTechnicianProfileFromUser,
+  canAccessView,
   claimProcessTask,
   computeMonthlySummary,
   filterClaimableTasks,
   finishWorkSession,
   getActiveElapsedSeconds,
   getApprovalCounts,
+  getDefaultViewForUser,
+  getMenuItemsForUser,
   rejectApprovalItem,
   startTaskWork,
   submitTaskForDoubleReview,
@@ -45,6 +54,7 @@ import {
 const STORAGE_KEY = 'xinen_mes_v1_state';
 
 interface PersistedMesState {
+  currentUserId: string | null;
   tasks: ProcessTask[];
   punchRecords: PunchRecord[];
   weeklyHours: WeeklyDayHours[];
@@ -52,14 +62,31 @@ interface PersistedMesState {
   approvals: ApprovalItem[];
 }
 
-function createInitialState(): PersistedMesState {
+function buildFreshSeedState(preserveUserId: string | null = null): PersistedMesState {
   const bootNow = Date.now();
+  return {
+    currentUserId: preserveUserId,
+    tasks: INITIAL_TASKS.map((t) =>
+      t.status === 'running' ? { ...t, activeSessionStartedAt: bootNow } : t
+    ),
+    punchRecords: INITIAL_PUNCH_RECORDS,
+    weeklyHours: INITIAL_WEEKLY_HOURS,
+    extraCommittedHours: 0,
+    approvals: INITIAL_APPROVALS,
+  };
+}
+
+function createInitialState(): PersistedMesState {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<PersistedMesState>;
       if (Array.isArray(parsed.tasks) && Array.isArray(parsed.punchRecords)) {
         return {
+          currentUserId:
+            typeof parsed.currentUserId === 'string'
+              ? parsed.currentUserId
+              : null,
           tasks: parsed.tasks,
           punchRecords: parsed.punchRecords,
           weeklyHours: Array.isArray(parsed.weeklyHours)
@@ -78,15 +105,7 @@ function createInitialState(): PersistedMesState {
   } catch {
     // Fallback to clean seed state if storage is unavailable
   }
-  return {
-    tasks: INITIAL_TASKS.map((t) =>
-      t.status === 'running' ? { ...t, activeSessionStartedAt: bootNow } : t
-    ),
-    punchRecords: INITIAL_PUNCH_RECORDS,
-    weeklyHours: INITIAL_WEEKLY_HOURS,
-    extraCommittedHours: 0,
-    approvals: INITIAL_APPROVALS,
-  };
+  return buildFreshSeedState(null);
 }
 
 const VIEW_TITLES: Record<AppView, string> = {
@@ -98,11 +117,18 @@ const VIEW_TITLES: Record<AppView, string> = {
   interrupt: '工序中断登记 (APP-204)',
   profile: '个人工时与绩效 (APP-301)',
   approval: '主管审批中心 (APP-401)',
+  executive: '管理层经营总览',
+  admin: '系统管理控制台',
 };
 
 export default function App() {
   const [state, setState] = useState<PersistedMesState>(() => createInitialState());
-  const [currentView, setCurrentView] = useState<AppView>('home');
+  const initialLoggedUser = DEMO_USER_ACCOUNTS.find(
+    (u) => u.id === state.currentUserId
+  );
+  const [currentView, setCurrentView] = useState<AppView>(() =>
+    initialLoggedUser ? getDefaultViewForUser(initialLoggedUser) : 'home'
+  );
   const [prevView, setPrevView] = useState<AppView>('home');
   const [executionTab, setExecutionTab] = useState<ExecutionTab>(
     'active_or_suspended'
@@ -141,7 +167,14 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
   }, [currentView]);
 
+  const currentUser =
+    DEMO_USER_ACCOUNTS.find((u) => u.id === state.currentUserId) ?? null;
+
   const navigateTo = (next: AppView) => {
+    if (currentUser && !canAccessView(currentUser, next)) {
+      setToast('当前登录角色暂无该模块访问权限');
+      return;
+    }
     setPrevView(currentView);
     if (next === 'execution') {
       setExecutionTab('active_or_suspended');
@@ -149,7 +182,40 @@ export default function App() {
     setCurrentView(next);
   };
 
+  const handleLoginSuccess = (user: UserAccount) => {
+    const landing = getDefaultViewForUser(user);
+    setState((prev) => ({
+      ...prev,
+      currentUserId: user.id,
+    }));
+    setPrevView(landing);
+    setCurrentView(landing);
+    setToast(`欢迎 ${user.name}（${user.roleGroupLabel}），已加载专属工作台菜单`);
+  };
+
+  const handleLogout = () => {
+    setState((prev) => ({
+      ...prev,
+      currentUserId: null,
+    }));
+    setToast(null);
+  };
+
+  const handleResetDemoData = (preserveCurrentUser = false) => {
+    try {
+      localStorage.removeItem(STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+    setState((prev) =>
+      buildFreshSeedState(preserveCurrentUser ? prev.currentUserId : null)
+    );
+    setSelectedTaskId('tsk-081');
+    setSelectedQr('COMP-2026-L1');
+  };
+
   const handleBack = () => {
+    const fallbackHome = currentUser ? getDefaultViewForUser(currentUser) : 'home';
     if (currentView === 'interrupt') {
       setCurrentView(prevView === 'interrupt' ? 'execution' : prevView);
       return;
@@ -159,15 +225,22 @@ export default function App() {
       return;
     }
     if (currentView === 'approval') {
-      setCurrentView(prevView === 'profile' ? 'profile' : 'home');
+      setCurrentView(
+        prevView === 'profile' || prevView === 'executive' || prevView === 'admin'
+          ? prevView
+          : fallbackHome
+      );
       return;
     }
-    if (currentView === 'scan') {
-      setCurrentView('home');
-      return;
-    }
-    setCurrentView('home');
+    setCurrentView(fallbackHome);
   };
+
+  const activeProfile = currentUser
+    ? buildTechnicianProfileFromUser(currentUser, TECHNICIAN_PROFILE)
+    : TECHNICIAN_PROFILE;
+  const activeSupervisor = currentUser
+    ? buildSupervisorProfileFromUser(currentUser)
+    : buildSupervisorProfileFromUser(DEMO_USER_ACCOUNTS[0]);
 
   const activeTask = state.tasks.find((t) => t.status === 'running');
   const focusTask =
@@ -178,7 +251,7 @@ export default function App() {
   const claimableCount = filterClaimableTasks(
     state.tasks,
     'role_match',
-    TECHNICIAN_PROFILE.role
+    activeProfile.role
   ).length;
   const pendingOrRunningCount = state.tasks.filter(
     (t) =>
@@ -193,7 +266,7 @@ export default function App() {
   const approvalCounts = getApprovalCounts(state.approvals);
 
   const monthlySummary = computeMonthlySummary(
-    TECHNICIAN_PROFILE,
+    activeProfile,
     state.tasks,
     state.extraCommittedHours
   );
@@ -414,15 +487,35 @@ export default function App() {
     }));
   };
 
+  if (!currentUser) {
+    return (
+      <LoginView
+        accounts={DEMO_USER_ACCOUNTS}
+        onLoginSuccess={handleLoginSuccess}
+        onResetDemoData={() => handleResetDemoData(false)}
+      />
+    );
+  }
+
+  const roleMenuItems = getMenuItemsForUser(currentUser);
+  const defaultLandingView = getDefaultViewForUser(currentUser);
+  const resolvedView = canAccessView(currentUser, currentView)
+    ? currentView
+    : defaultLandingView;
+  const canScan = canAccessView(currentUser, 'scan');
+
   return (
     <AppShell
-      currentView={currentView}
-      pageTitle={VIEW_TITLES[currentView]}
-      canGoBack={currentView !== 'home'}
+      currentView={resolvedView}
+      pageTitle={VIEW_TITLES[resolvedView]}
+      canGoBack={resolvedView !== defaultLandingView}
+      canScan={canScan}
       onBack={handleBack}
       onNavigate={navigateTo}
       onOpenScan={() => handleOpenScan()}
-      profile={TECHNICIAN_PROFILE}
+      onLogout={handleLogout}
+      currentUser={currentUser}
+      menuItems={roleMenuItems}
       activeTask={activeTask}
       nowMs={nowMs}
       claimableCount={claimableCount}
@@ -440,16 +533,19 @@ export default function App() {
           <button
             type="button"
             onClick={() => setToast(null)}
-            className="text-slate-300 hover:text-white text-xs ml-4 cursor-pointer"
+            className="text-slate-300 hover:text-white text-xs ml-4 whitespace-nowrap shrink-0 cursor-pointer"
           >
             关闭
           </button>
         </div>
       )}
 
-      {currentView === 'home' && (
+      {resolvedView === 'home' && (
         <HomeView
+          currentUser={currentUser}
           projects={INITIAL_PROJECTS}
+          allTasks={state.tasks}
+          approvals={state.approvals}
           activeTask={activeTask}
           nowMs={nowMs}
           monthlyHours={monthlySummary.totalHours}
@@ -465,31 +561,32 @@ export default function App() {
         />
       )}
 
-      {currentView === 'scan' && (
+      {resolvedView === 'scan' && (
         <ScanResultView
           components={COMPONENT_UNITS}
           selectedQr={selectedQr}
           onSelectQr={setSelectedQr}
           tasks={state.tasks}
-          userRole={TECHNICIAN_PROFILE.role}
+          userRole={activeProfile.role}
           nowMs={nowMs}
           onClaimTask={handleClaimTask}
           onOpenTimer={handleOpenTimer}
           onOpenInterrupt={handleOpenInterrupt}
+          onResumeWork={handleResumeWork}
         />
       )}
 
-      {currentView === 'claim' && (
+      {resolvedView === 'claim' && (
         <ClaimTasksView
           tasks={state.tasks}
-          userRole={TECHNICIAN_PROFILE.role}
-          userName={TECHNICIAN_PROFILE.name}
+          userRole={activeProfile.role}
+          userName={activeProfile.name}
           onClaimTask={handleClaimTask}
           onOpenScan={() => handleOpenScan()}
         />
       )}
 
-      {currentView === 'execution' && (
+      {resolvedView === 'execution' && (
         <TaskExecutionView
           tasks={state.tasks}
           activeTab={executionTab}
@@ -503,7 +600,7 @@ export default function App() {
         />
       )}
 
-      {currentView === 'timer' && (
+      {resolvedView === 'timer' && (
         <TimerWorkbenchView
           task={focusTask}
           nowMs={nowMs}
@@ -516,10 +613,10 @@ export default function App() {
         />
       )}
 
-      {currentView === 'interrupt' && (
+      {resolvedView === 'interrupt' && (
         <InterruptFormView
           task={focusTask}
-          technicianName={TECHNICIAN_PROFILE.name}
+          technicianName={activeProfile.name}
           nowMs={nowMs}
           onCancel={handleBack}
           onSubmitInterrupt={handleSubmitInterrupt}
@@ -527,26 +624,50 @@ export default function App() {
         />
       )}
 
-      {currentView === 'profile' && (
+      {resolvedView === 'profile' && (
         <ProfileStatsView
-          profile={TECHNICIAN_PROFILE}
+          profile={activeProfile}
           tasks={state.tasks}
           weeklyHours={state.weeklyHours}
           punchRecords={state.punchRecords}
           extraCommittedHours={state.extraCommittedHours}
-          approvalCount={approvalCounts.total}
-          onOpenApproval={() => navigateTo('approval')}
+          onLogout={handleLogout}
         />
       )}
 
-      {currentView === 'approval' && (
+      {resolvedView === 'approval' && (
         <SupervisorApprovalView
-          supervisor={SUPERVISOR_PROFILE}
+          supervisor={activeSupervisor}
+          currentUser={currentUser}
+          tasks={state.tasks}
           approvals={state.approvals}
           onApprove={handleApproveItem}
           onReject={handleRejectItem}
         />
       )}
+
+      {resolvedView === 'executive' && (
+        <ExecutiveDashboardView
+          user={currentUser}
+          projects={INITIAL_PROJECTS}
+          tasks={state.tasks}
+          approvals={state.approvals}
+          onOpenApproval={() => navigateTo('approval')}
+          onOpenExecution={() => navigateTo('execution')}
+          onNavigate={navigateTo}
+        />
+      )}
+
+      {resolvedView === 'admin' && (
+        <AdminConsoleView
+          currentUser={currentUser}
+          accounts={DEMO_USER_ACCOUNTS}
+          components={COMPONENT_UNITS}
+          onSwitchUser={handleLoginSuccess}
+          onResetDemoData={() => handleResetDemoData(true)}
+        />
+      )}
     </AppShell>
   );
 }
+

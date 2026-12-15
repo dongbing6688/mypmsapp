@@ -10,11 +10,21 @@ import {
   Play,
   QrCode,
 } from 'lucide-react';
-import { AppView, ProcessTask, ProjectSummary } from '../types/mes';
+import {
+  ApprovalItem,
+  AppView,
+  ProcessTask,
+  ProjectSummary,
+  UserAccount,
+} from '../types/mes';
 import { formatDurationHMS, getActiveElapsedSeconds } from '../utils/mesLogic';
+import { AiWorkloadForecastCard } from './AiWorkloadForecastCard';
 
 interface HomeViewProps {
+  currentUser?: UserAccount;
   projects: ProjectSummary[];
+  allTasks?: ProcessTask[];
+  approvals?: ApprovalItem[];
   activeTask?: ProcessTask;
   nowMs: number;
   monthlyHours: number;
@@ -30,7 +40,10 @@ interface HomeViewProps {
 }
 
 export const HomeView: React.FC<HomeViewProps> = ({
+  currentUser,
   projects,
+  allTasks = [],
+  approvals = [],
   activeTask,
   nowMs,
   monthlyHours,
@@ -226,6 +239,17 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Role-scoped Lightweight Workload & Delivery Risk Forecast (Supervisors & Project Leads only) */}
+      {currentUser && allTasks.length > 0 && (
+        <AiWorkloadForecastCard
+          currentUser={currentUser}
+          projects={projects}
+          tasks={allTasks}
+          approvals={approvals}
+          onNavigate={onNavigate}
+        />
+      )}
 
       {/* Participating Projects Section (APP-005) */}
       <section aria-labelledby="projects-heading" className="space-y-3">

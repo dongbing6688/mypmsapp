@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
   ChevronRight,
   ClipboardCheck,
@@ -7,9 +8,10 @@ import {
   Info,
   Lock,
   QrCode,
+  Sparkles,
   X,
 } from 'lucide-react';
-import { ClaimFilterTab, ProcessTask } from '../types/mes';
+import { AiClaimTipsResult, ClaimFilterTab, ProcessTask } from '../types/mes';
 import { canClaimProcess, filterClaimableTasks } from '../utils/mesLogic';
 
 interface ClaimTasksViewProps {
@@ -31,6 +33,48 @@ export const ClaimTasksView: React.FC<ClaimTasksViewProps> = ({
   const [projectFilter, setProjectFilter] = useState<string | null>(null);
   const [sopTask, setSopTask] = useState<ProcessTask | null>(null);
   const [confirmClaimTask, setConfirmClaimTask] = useState<ProcessTask | null>(null);
+  const [tipsByTask, setTipsByTask] = useState<Record<string, AiClaimTipsResult>>({});
+  const [tipsLoading, setTipsLoading] = useState(false);
+  const [tipsError, setTipsError] = useState<string | null>(null);
+
+  const handleLoadClaimTips = async (task: ProcessTask) => {
+    setTipsLoading(true);
+    setTipsError(null);
+    try {
+      const res = await fetch('/api/ai/claim-tips', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          task: {
+            taskCode: task.taskCode,
+            title: task.title,
+            workRequirement: task.workRequirement,
+            sopSteps: task.sopSteps,
+            kitMessage: task.kitMessage,
+            requiredRole: task.requiredRole,
+          },
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(
+          typeof data?.error === 'string'
+            ? data.error
+            : `AI 避坑提醒获取失败 (${res.status})`
+        );
+      }
+      setTipsByTask((prev) => ({
+        ...prev,
+        [task.id]: data as AiClaimTipsResult,
+      }));
+    } catch (err) {
+      setTipsError(
+        err instanceof Error ? err.message : 'AI 避坑提示暂时不可用，请重试'
+      );
+    } finally {
+      setTipsLoading(false);
+    }
+  };
 
   const roleMatchCount = filterClaimableTasks(
     tasks,
@@ -351,6 +395,61 @@ export const ClaimTasksView: React.FC<ClaimTasksViewProps> = ({
                 </li>
               ))}
             </ol>
+
+            {/* AI Pre-Claim SOP Pitfall Tips */}
+            <div className="rounded-xl border border-blue-200 bg-blue-50/60 p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#1664FF]">
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>AI 领工前置避坑提醒</span>
+                </span>
+                <button
+                  type="button"
+                  data-testid="ai-claim-tips-btn"
+                  disabled={tipsLoading}
+                  onClick={() => void handleLoadClaimTips(sopTask)}
+                  className="px-2.5 py-1 rounded-lg bg-[#1664FF] hover:bg-[#1252D6] disabled:opacity-60 text-white text-[11px] font-semibold cursor-pointer"
+                >
+                  {tipsLoading
+                    ? '提炼中...'
+                    : tipsByTask[sopTask.id]
+                      ? '刷新提醒'
+                      : '提炼避坑要点'}
+                </button>
+              </div>
+
+              {tipsError && (
+                <div
+                  role="alert"
+                  className="rounded-lg bg-amber-50 border border-amber-200 p-2 text-[11px] text-amber-900 flex items-start gap-1.5"
+                >
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                  <span>{tipsError}</span>
+                </div>
+              )}
+
+              {tipsByTask[sopTask.id] && (
+                <div
+                  data-testid="ai-claim-tips-result"
+                  className="rounded-lg bg-white border border-blue-100 p-2.5 space-y-1.5"
+                >
+                  <ul className="space-y-1">
+                    {tipsByTask[sopTask.id].pitfallTips.map((tip, i) => (
+                      <li
+                        key={`${i}-${tip}`}
+                        className="text-xs text-slate-700 flex items-start gap-1.5"
+                      >
+                        <span className="text-[#1664FF] font-bold">•</span>
+                        <span>{tip}</span>
+                      </li>
+                    ))}
+                  </ul>
+                  <p className="text-[11px] font-medium text-amber-700 pt-1 border-t border-slate-100">
+                    工具与配合确认: {tipsByTask[sopTask.id].toolAndKitCheck}
+                  </p>
+                </div>
+              )}
+            </div>
 
             <div className="pt-2 flex justify-end gap-2">
               <button

@@ -1,13 +1,22 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
   Cpu,
+  PlayCircle,
   QrCode,
+  RefreshCw,
   ScanLine,
   ShieldCheck,
+  Sparkles,
 } from 'lucide-react';
-import { ComponentUnit, ProcessTask } from '../types/mes';
-import { canClaimProcess, formatDurationHM, getActiveElapsedSeconds } from '../utils/mesLogic';
+import { AiHandoffSummary, ComponentUnit, ProcessTask } from '../types/mes';
+import {
+  buildHandoffContext,
+  canClaimProcess,
+  formatDurationHM,
+  getActiveElapsedSeconds,
+} from '../utils/mesLogic';
 
 interface ScanResultViewProps {
   components: ComponentUnit[];
@@ -19,6 +28,7 @@ interface ScanResultViewProps {
   onClaimTask: (taskId: string) => void;
   onOpenTimer: (taskId: string) => void;
   onOpenInterrupt: (taskId: string) => void;
+  onResumeWork?: (taskId: string) => void;
 }
 
 export const ScanResultView: React.FC<ScanResultViewProps> = ({
@@ -31,9 +41,14 @@ export const ScanResultView: React.FC<ScanResultViewProps> = ({
   onClaimTask,
   onOpenTimer,
   onOpenInterrupt,
+  onResumeWork,
 }) => {
   const [manualInput, setManualInput] = useState('');
   const [scanError, setScanError] = useState<string | null>(null);
+  const [handoffBySig, setHandoffBySig] = useState<Record<string, AiHandoffSummary>>({});
+  const [handoffLoading, setHandoffLoading] = useState(false);
+  const [handoffError, setHandoffError] = useState<string | null>(null);
+  const activeAbortRef = useRef<AbortController | null>(null);
 
   const currentComponent =
     components.find((c) => c.qrCode === selectedQr) ?? components[0];
@@ -41,6 +56,80 @@ export const ScanResultView: React.FC<ScanResultViewProps> = ({
   const componentTasks = tasks.filter(
     (t) => t.componentQr === currentComponent.qrCode
   );
+
+  const handoffContext = useMemo(
+    () => buildHandoffContext(currentComponent, tasks),
+    [currentComponent, tasks]
+  );
+
+  const currentSummary = handoffBySig[handoffContext.contextSignature] ?? null;
+
+  const fetchHandoffSummary = useCallback(
+    async (force = false) => {
+      const sig = handoffContext.contextSignature;
+      if (!force && handoffBySig[sig]) {
+        return;
+      }
+
+      if (activeAbortRef.current) {
+        activeAbortRef.current.abort();
+      }
+      const controller = new AbortController();
+      activeAbortRef.current = controller;
+
+      setHandoffLoading(true);
+      setHandoffError(null);
+
+      try {
+        const res = await fetch('/api/ai/handoff-summary', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(handoffContext.requestPayload),
+          signal: controller.signal,
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(
+            typeof data?.error === 'string'
+              ? data.error
+              : `接力摘要生成失败 (${res.status})`
+          );
+        }
+        setHandoffBySig((prev) => ({
+          ...prev,
+          [sig]: data as AiHandoffSummary,
+        }));
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          return;
+        }
+        setHandoffError(
+          err instanceof Error ? err.message : 'AI 接力摘要请求失败，请稍后重试'
+        );
+      } finally {
+        if (activeAbortRef.current === controller) {
+          setHandoffLoading(false);
+        }
+      }
+    },
+    [handoffBySig, handoffContext]
+  );
+
+  useEffect(() => {
+    if (handoffContext.hasMultiRoundOrInterrupt && !handoffBySig[handoffContext.contextSignature]) {
+      void fetchHandoffSummary(false);
+    }
+    return () => {
+      if (activeAbortRef.current) {
+        activeAbortRef.current.abort();
+      }
+    };
+  }, [
+    handoffContext.contextSignature,
+    handoffContext.hasMultiRoundOrInterrupt,
+    handoffBySig,
+    fetchHandoffSummary,
+  ]);
 
   const handleManualScan = (e: React.FormEvent) => {
     e.preventDefault();
@@ -53,9 +142,24 @@ export const ScanResultView: React.FC<ScanResultViewProps> = ({
       return;
     }
     setScanError(null);
+    setHandoffError(null);
     onSelectQr(matched.qrCode);
     setManualInput('');
   };
+
+  const riskBadgeClass =
+    currentSummary?.riskLevel === 'high'
+      ? 'bg-rose-50 text-rose-700 border-rose-200'
+      : currentSummary?.riskLevel === 'medium'
+        ? 'bg-amber-50 text-amber-700 border-amber-200'
+        : 'bg-emerald-50 text-emerald-700 border-emerald-200';
+
+  const riskBadgeText =
+    currentSummary?.riskLevel === 'high'
+      ? '高风险阻塞'
+      : currentSummary?.riskLevel === 'medium'
+        ? '交接需核对'
+        : '接续正常';
 
   return (
     <div className="space-y-4">
@@ -63,7 +167,7 @@ export const ScanResultView: React.FC<ScanResultViewProps> = ({
       <div className="rounded-xl bg-[#0D9488] text-white px-3 sm:px-4 py-2.5 sm:py-3 flex items-center justify-between gap-2 shadow-sm">
         <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
           <CheckCircle2 className="w-4 h-4 shrink-0" />
-          <span className="text-[11px] sm:text-sm font-semibold whitespace-nowrap">
+          <span className="text-[11px] sm:text-sm font-semibold whitespace-nowrap truncate">
             已成功识别组件二维码 ({currentComponent.qrCode})
           </span>
         </div>
@@ -88,6 +192,7 @@ export const ScanResultView: React.FC<ScanResultViewProps> = ({
                   type="button"
                   onClick={() => {
                     setScanError(null);
+                    setHandoffError(null);
                     onSelectQr(comp.qrCode);
                   }}
                   className={`px-2.5 py-1.5 rounded-lg text-xs font-mono-tabular font-semibold transition-colors cursor-pointer ${
@@ -125,6 +230,144 @@ export const ScanResultView: React.FC<ScanResultViewProps> = ({
         {scanError && (
           <p role="alert" className="text-xs text-rose-600 font-medium">
             {scanError}
+          </p>
+        )}
+      </section>
+
+      {/* AI Multi-Round Relay Handoff Summary Card */}
+      <section
+        data-testid="ai-handoff-card"
+        className="rounded-2xl border border-blue-200 bg-gradient-to-br from-blue-50/70 via-white to-slate-50/70 p-4 sm:p-5 space-y-3 shadow-xs"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="w-7 h-7 rounded-lg bg-[#1664FF] text-white flex items-center justify-center shrink-0">
+              <Sparkles className="w-4 h-4" />
+            </span>
+            <div className="min-w-0">
+              <h3 className="text-sm sm:text-base font-bold text-slate-900 truncate">
+                AI 现场多轮接力交接摘要
+              </h3>
+              <p className="text-[11px] text-slate-500 font-mono-tabular">
+                已关联 {handoffContext.totalHistoryRounds} 轮打卡记录 ·{' '}
+                {handoffContext.interruptedTaskCount} 项中断/挂起状态
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {currentSummary && (
+              <span
+                className={`px-2 py-0.5 rounded-full border text-[11px] font-semibold ${riskBadgeClass}`}
+              >
+                {riskBadgeText}
+              </span>
+            )}
+            <button
+              type="button"
+              data-testid="ai-handoff-refresh-btn"
+              disabled={handoffLoading}
+              onClick={() => void fetchHandoffSummary(true)}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-blue-200 bg-white hover:bg-blue-50 text-[#1664FF] text-xs font-semibold disabled:opacity-60 cursor-pointer whitespace-nowrap"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${handoffLoading ? 'animate-spin' : ''}`}
+              />
+              <span>
+                {handoffLoading
+                  ? '汇总中...'
+                  : currentSummary
+                    ? '刷新摘要'
+                    : '生成 AI 接力摘要'}
+              </span>
+            </button>
+          </div>
+        </div>
+
+        {handoffLoading && !currentSummary && (
+          <div className="rounded-xl bg-white/90 border border-blue-100 p-3.5 space-y-2 animate-pulse">
+            <p className="text-xs font-medium text-[#1664FF]">
+              正在基于前几轮打卡工时与中断记录生成接力交接摘要...
+            </p>
+            <div className="h-3 bg-slate-200 rounded w-5/6" />
+            <div className="h-3 bg-slate-200 rounded w-2/3" />
+          </div>
+        )}
+
+        {handoffError && (
+          <div
+            role="alert"
+            className="rounded-xl bg-amber-50 border border-amber-200 p-3 flex items-start justify-between gap-3"
+          >
+            <div className="flex items-start gap-2 min-w-0">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <p className="text-xs text-amber-900 leading-relaxed">
+                {handoffError}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void fetchHandoffSummary(true)}
+              className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold shrink-0 cursor-pointer"
+            >
+              重试
+            </button>
+          </div>
+        )}
+
+        {currentSummary && (
+          <div className="space-y-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div className="rounded-xl bg-white border border-slate-200/80 p-3">
+                <div className="text-[11px] font-bold text-slate-500">
+                  前几轮做了什么
+                </div>
+                <p className="mt-1 text-xs text-slate-800 leading-relaxed">
+                  {currentSummary.previousRoundsSummary}
+                </p>
+              </div>
+              <div className="rounded-xl bg-white border border-amber-200/80 p-3">
+                <div className="text-[11px] font-bold text-amber-700">
+                  上次为什么中断
+                </div>
+                <p className="mt-1 text-xs text-slate-800 leading-relaxed">
+                  {currentSummary.lastInterruptReason}
+                </p>
+              </div>
+              <div className="rounded-xl bg-white border border-rose-200/80 p-3">
+                <div className="text-[11px] font-bold text-rose-700">
+                  卡在哪个组件/节点
+                </div>
+                <p className="mt-1 text-xs text-slate-800 leading-relaxed">
+                  {currentSummary.stuckComponentOrNode}
+                </p>
+              </div>
+            </div>
+
+            {currentSummary.nextShiftChecklist.length > 0 && (
+              <div className="rounded-xl bg-white/90 border border-slate-200/80 px-3 py-2.5">
+                <div className="text-[11px] font-bold text-slate-600 mb-1.5">
+                  接手开工前核对要点
+                </div>
+                <ul className="space-y-1">
+                  {currentSummary.nextShiftChecklist.map((item, idx) => (
+                    <li
+                      key={`${idx}-${item}`}
+                      className="text-xs text-slate-700 flex items-start gap-1.5"
+                    >
+                      <span className="text-[#1664FF] font-bold mt-0.5">•</span>
+                      <span>{item}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        )}
+
+        {!handoffLoading && !handoffError && !currentSummary && (
+          <p className="text-xs text-slate-500">
+            点击右上角「生成 AI 接力摘要」，即可自动汇总该组件的历史作业轮次与当前阻塞点。
           </p>
         )}
       </section>
@@ -176,14 +419,14 @@ export const ScanResultView: React.FC<ScanResultViewProps> = ({
               <span>一机一码使用说明</span>
             </div>
             <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-              扫码直接精准锁定所属项目组件，避免工人手工选错项目；认领提交后由对应主管在一级审批中核准。
+              扫码直接精准锁定所属项目组件，并自动拉取多轮接力交接摘要，减少现场口头交接遗漏。
             </p>
           </div>
         </section>
 
         {/* Linked Process List (APP-004) */}
         <section className="lg:col-span-7 space-y-3">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
             <h3 className="text-sm sm:text-base font-bold text-slate-900 flex items-center gap-2">
               <Cpu className="w-4.5 h-4.5 text-[#1664FF]" />
               <span>该组件挂接工序清单 (APP-004)</span>
@@ -198,6 +441,7 @@ export const ScanResultView: React.FC<ScanResultViewProps> = ({
             const activeSec = getActiveElapsedSeconds(task, nowMs);
             const isRunning = task.status === 'running';
             const isAvailable = task.status === 'available';
+            const isSuspended = task.status === 'suspended';
             const isVerifiedOrDone =
               task.status === 'verified' || task.status === 'completed_pending_review';
 
@@ -207,9 +451,11 @@ export const ScanResultView: React.FC<ScanResultViewProps> = ({
                 className={`bg-white rounded-2xl p-4 sm:p-5 border transition-colors ${
                   isRunning
                     ? 'border-[#1664FF] shadow-sm'
-                    : isVerifiedOrDone
-                      ? 'border-slate-200/80 opacity-85'
-                      : 'border-slate-200/90'
+                    : isSuspended
+                      ? 'border-amber-300'
+                      : isVerifiedOrDone
+                        ? 'border-slate-200/80 opacity-85'
+                        : 'border-slate-200/90'
                 }`}
               >
                 <div className="flex items-center justify-between gap-2">
@@ -238,7 +484,7 @@ export const ScanResultView: React.FC<ScanResultViewProps> = ({
                       已认领 · 待开工
                     </span>
                   )}
-                  {task.status === 'suspended' && (
+                  {isSuspended && (
                     <span className="px-2.5 py-0.5 rounded-full bg-amber-50 text-amber-700 text-xs font-semibold">
                       中断挂起
                     </span>
@@ -262,8 +508,26 @@ export const ScanResultView: React.FC<ScanResultViewProps> = ({
                     ? `定额工时: ${task.quotaHours.toFixed(1)}h · 今日已作业打卡 ${formatDurationHM(activeSec)}`
                     : isVerifiedOrDone
                       ? `核算工时: ${task.loggedHours.toFixed(1)}h / ${task.quotaHours.toFixed(1)}h`
-                      : `定额工时: ${task.quotaHours.toFixed(1)}h · 需${task.requiredRole}资质`}
+                      : `定额工时: ${task.quotaHours.toFixed(1)}h · 已累计 ${task.loggedHours.toFixed(1)}h · 需${task.requiredRole}资质`}
                 </p>
+
+                {isSuspended && task.suspendReasonDetail && (
+                  <div className="mt-2.5 rounded-xl bg-amber-50/70 border border-amber-200/80 p-2.5 text-xs text-amber-900 space-y-1">
+                    <p>挂起原因: {task.suspendReasonDetail}</p>
+                    {task.affectedComponents && task.affectedComponents.length > 0 && (
+                      <div className="flex flex-wrap gap-1 pt-0.5">
+                        {task.affectedComponents.map((tag) => (
+                          <span
+                            key={tag}
+                            className="px-2 py-0.5 rounded-md bg-white border border-amber-200 text-[11px] font-medium text-amber-800"
+                          >
+                            {tag}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {/* Actions Footer */}
                 {isRunning && (
@@ -281,6 +545,25 @@ export const ScanResultView: React.FC<ScanResultViewProps> = ({
                       className="px-4 py-2 rounded-xl bg-[#1664FF] hover:bg-[#1252D6] text-white text-xs font-semibold cursor-pointer"
                     >
                       进入计时台
+                    </button>
+                  </div>
+                )}
+
+                {isSuspended && (
+                  <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-slate-500">
+                      预计恢复: {task.expectedResumeTime ?? '待定'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onResumeWork?.(task.id);
+                        onOpenTimer(task.id);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#D97706] hover:bg-[#B45309] text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                    >
+                      <PlayCircle className="w-3.5 h-3.5" />
+                      <span>接力恢复开工</span>
                     </button>
                   </div>
                 )}
@@ -324,3 +607,4 @@ export const ScanResultView: React.FC<ScanResultViewProps> = ({
     </div>
   );
 };
+

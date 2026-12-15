@@ -1,24 +1,37 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  COMPONENT_UNITS,
+  DEMO_USER_ACCOUNTS,
   INITIAL_APPROVALS,
+  INITIAL_PROJECTS,
   INITIAL_PUNCH_RECORDS,
   INITIAL_TASKS,
   TECHNICIAN_PROFILE,
 } from '../data/seedData';
 import {
   approveApprovalItem,
+  authenticateUser,
+  buildHandoffContext,
+  buildTechnicianProfileFromUser,
   calculateQuotaProgress,
+  canAccessView,
   canClaimProcess,
+  canUseAiFeature,
   claimProcessTask,
   computeMonthlySummary,
   filterApprovalsByTab,
   filterClaimableTasks,
+  filterTasksAndApprovalsForAiScope,
   finishWorkSession,
   formatDurationHM,
   formatDurationHMS,
   getActiveElapsedSeconds,
+  getAiScopeLevel,
   getApprovalCounts,
+  getDefaultViewForUser,
+  getMenuItemsForUser,
+  isValidInterruptCategory,
   rejectApprovalItem,
   startTaskWork,
   submitTaskForDoubleReview,
@@ -183,5 +196,143 @@ test('supervisor approval counts, filtering, approval, and rejection validation 
     'apv-2021'
   );
   assert.equal(afterReject.approvals.length, 2);
+});
+
+test('role-based mobile menus and access permissions differ cleanly per user role', () => {
+  assert.equal(DEMO_USER_ACCOUNTS.length, 11);
+
+  const employee = DEMO_USER_ACCOUNTS.find((u) => u.name === '张伟')!;
+  const supervisor = DEMO_USER_ACCOUNTS.find((u) => u.name === '王建国')!;
+  const projectLead = DEMO_USER_ACCOUNTS.find((u) => u.name === '周明远')!;
+  const executive = DEMO_USER_ACCOUNTS.find((u) => u.name === '林正华')!;
+  const admin = DEMO_USER_ACCOUNTS.find((u) => u.name === '吴涛')!;
+
+  const empMenus = getMenuItemsForUser(employee).map((m) => m.id);
+  assert.deepEqual(empMenus, ['home', 'claim', 'execution', 'profile']);
+  assert.equal(getDefaultViewForUser(employee), 'home');
+  assert.equal(canAccessView(employee, 'approval'), false);
+  assert.equal(canAccessView(employee, 'admin'), false);
+  assert.equal(canAccessView(employee, 'scan'), true);
+
+  const supMenus = getMenuItemsForUser(supervisor).map((m) => m.id);
+  assert.deepEqual(supMenus, ['approval', 'home', 'execution', 'profile']);
+  assert.equal(getDefaultViewForUser(supervisor), 'approval');
+  assert.equal(canAccessView(supervisor, 'approval'), true);
+  assert.equal(canAccessView(projectLead, 'approval'), true);
+
+  const execMenus = getMenuItemsForUser(executive).map((m) => m.id);
+  assert.deepEqual(execMenus, ['executive', 'approval', 'execution', 'profile']);
+  assert.equal(getDefaultViewForUser(executive), 'executive');
+  assert.equal(canAccessView(executive, 'executive'), true);
+  assert.equal(canAccessView(executive, 'admin'), false);
+
+  const adminMenus = getMenuItemsForUser(admin).map((m) => m.id);
+  assert.deepEqual(adminMenus, ['admin', 'approval', 'claim', 'profile']);
+  assert.equal(getDefaultViewForUser(admin), 'admin');
+  assert.equal(canAccessView(admin, 'admin'), true);
+
+  const techProfile = buildTechnicianProfileFromUser(employee, TECHNICIAN_PROFILE);
+  assert.equal(techProfile.name, '张伟');
+  assert.equal(techProfile.role, '机械装配技师');
+});
+
+test('authenticateUser validates empty fields, bad password, and valid accounts', () => {
+  assert.ok(authenticateUser(DEMO_USER_ACCOUNTS, '', '123').error);
+  assert.ok(authenticateUser(DEMO_USER_ACCOUNTS, '王建国', 'wrong').error);
+
+  const byName = authenticateUser(DEMO_USER_ACCOUNTS, '王建国', '123');
+  assert.equal(byName.user?.name, '王建国');
+  assert.equal(byName.user?.roleType, 'production_supervisor');
+
+  const byEmployeeId = authenticateUser(DEMO_USER_ACCOUNTS, 'XE-2020-IT01', '123');
+  assert.equal(byEmployeeId.user?.name, '吴涛');
+  assert.equal(byEmployeeId.user?.roleType, 'admin');
+});
+
+test('buildHandoffContext detects multi-round history and suspended interrupts accurately', () => {
+  const hydComponent = COMPONENT_UNITS.find((c) => c.qrCode === 'COMP-2026-HYD')!;
+  const hydContext = buildHandoffContext(hydComponent, INITIAL_TASKS);
+
+  assert.equal(hydContext.hasMultiRoundOrInterrupt, true);
+  assert.equal(hydContext.totalHistoryRounds, 2);
+  assert.equal(hydContext.interruptedTaskCount, 1);
+  assert.equal(hydContext.requestPayload.tasks.length, 4);
+  const hydSuspendedTask = hydContext.requestPayload.tasks.find(
+    (t) => t.taskCode === 'TSK-2026-082'
+  )!;
+  assert.equal(
+    hydSuspendedTask.suspendReasonDetail,
+    '缺2个特种定位销与试漏泵，已上报主管周明远协调。'
+  );
+
+  const l1Component = COMPONENT_UNITS.find((c) => c.qrCode === 'COMP-2026-L1')!;
+  const l1Context = buildHandoffContext(l1Component, INITIAL_TASKS);
+  assert.equal(l1Context.hasMultiRoundOrInterrupt, true);
+  assert.equal(l1Context.totalHistoryRounds, 2);
+});
+
+test('suspendTaskWithInterrupt preserves normalized affectedComponents tags and validates categories', () => {
+  assert.equal(isValidInterruptCategory('material_missing'), true);
+  assert.equal(isValidInterruptCategory('unknown_cat'), false);
+
+  const now = 1_700_000_123_000;
+  const { tasks } = suspendTaskWithInterrupt(
+    INITIAL_TASKS,
+    INITIAL_PUNCH_RECORDS,
+    'tsk-081',
+    {
+      category: 'material_missing',
+      detail: '缺少底座固定螺栓×2及散热风扇×1，暂无法继续合盖锁紧。',
+      expectedResumeTime: '明日 09:00',
+      affectedComponents: ['底座螺栓×2', ' 散热风扇×1 ', ''],
+    },
+    now
+  );
+
+  const updated = tasks.find((t) => t.id === 'tsk-081')!;
+  assert.deepEqual(updated.affectedComponents, ['底座螺栓×2', '散热风扇×1']);
+  assert.ok(updated.historySessions[0].summary.includes('底座螺栓×2、散热风扇×1'));
+  assert.deepEqual(updated.historySessions[0].affectedComponents, [
+    '底座螺栓×2',
+    '散热风扇×1',
+  ]);
+});
+
+test('role-based AI scope isolates employee context from approvals and cross-project forecasts', () => {
+  const employee = DEMO_USER_ACCOUNTS.find((u) => u.name === '张伟')!;
+  const elecSup = DEMO_USER_ACCOUNTS.find((u) => u.name === '陈志强')!;
+  const exec = DEMO_USER_ACCOUNTS.find((u) => u.name === '林正华')!;
+
+  assert.equal(getAiScopeLevel(employee.roleType), 'personal');
+  assert.equal(getAiScopeLevel(elecSup.roleType), 'department');
+  assert.equal(getAiScopeLevel(exec.roleType), 'global');
+
+  assert.equal(canUseAiFeature(employee.roleType, 'handoff'), true);
+  assert.equal(canUseAiFeature(employee.roleType, 'interrupt_normalize'), true);
+  assert.equal(canUseAiFeature(employee.roleType, 'timer_check'), true);
+  assert.equal(canUseAiFeature(employee.roleType, 'claim_tips'), true);
+  assert.equal(canUseAiFeature(employee.roleType, 'approval_assist'), false);
+  assert.equal(canUseAiFeature(employee.roleType, 'workload_forecast'), false);
+
+  assert.equal(canUseAiFeature(elecSup.roleType, 'approval_assist'), true);
+  assert.equal(canUseAiFeature(exec.roleType, 'workload_forecast'), true);
+
+  const empScope = filterTasksAndApprovalsForAiScope(
+    employee,
+    INITIAL_TASKS,
+    INITIAL_APPROVALS,
+    INITIAL_PROJECTS
+  );
+  assert.equal(empScope.scopedApprovals.length, 0);
+  assert.ok(empScope.scopedTasks.length < INITIAL_TASKS.length);
+
+  const execScope = filterTasksAndApprovalsForAiScope(
+    exec,
+    INITIAL_TASKS,
+    INITIAL_APPROVALS,
+    INITIAL_PROJECTS
+  );
+  assert.equal(execScope.scopedApprovals.length, INITIAL_APPROVALS.length);
+  assert.equal(execScope.scopedTasks.length, INITIAL_TASKS.length);
 });
 

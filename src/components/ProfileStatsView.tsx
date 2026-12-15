@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   ChevronRight,
   ClipboardList,
+  LogOut,
   ShieldCheck,
   X,
 } from 'lucide-react';
@@ -22,8 +23,7 @@ interface ProfileStatsViewProps {
   weeklyHours: WeeklyDayHours[];
   punchRecords: PunchRecord[];
   extraCommittedHours: number;
-  approvalCount: number;
-  onOpenApproval: () => void;
+  onLogout: () => void;
 }
 
 export const ProfileStatsView: React.FC<ProfileStatsViewProps> = ({
@@ -32,8 +32,7 @@ export const ProfileStatsView: React.FC<ProfileStatsViewProps> = ({
   weeklyHours,
   punchRecords,
   extraCommittedHours,
-  approvalCount,
-  onOpenApproval,
+  onLogout,
 }) => {
   const [selectedDayKey, setSelectedDayKey] = useState<string>('today');
   const [monthFilter, setMonthFilter] = useState<'all' | '2026-11' | '2026-10'>(
@@ -309,31 +308,14 @@ export const ProfileStatsView: React.FC<ProfileStatsViewProps> = ({
             </div>
           </section>
 
-          {/* Supervisor Approval Portal Card (APP-401/402) */}
+          {/* Switch Account / Logout Card */}
           <button
             type="button"
-            onClick={onOpenApproval}
-            className="w-full text-left bg-white rounded-2xl border border-slate-200/90 hover:border-[#1664FF] p-4 sm:p-5 flex items-center justify-between gap-3 transition-colors cursor-pointer"
+            onClick={onLogout}
+            className="w-full min-h-[48px] bg-white rounded-2xl border border-slate-200/90 hover:border-rose-300 hover:bg-rose-50/40 px-4 py-3.5 text-sm font-semibold text-slate-700 hover:text-rose-700 inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
           >
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-10 h-10 rounded-xl bg-blue-50 text-[#1664FF] flex items-center justify-center shrink-0">
-                <ShieldCheck className="w-5 h-5" />
-              </div>
-              <div className="min-w-0">
-                <p className="text-xs sm:text-sm font-bold text-slate-900">
-                  主管审批与复核中心 (APP-401/402)
-                </p>
-                <p className="text-xs text-slate-500 truncate mt-0.5">
-                  工序申领派工 · 完工双人复核 · 异常中断协调
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <span className="px-2.5 py-1 rounded-full bg-amber-50 text-amber-700 text-xs font-bold tabular-nums">
-                待审批 {approvalCount} 项
-              </span>
-              <ChevronRight className="w-4 h-4 text-slate-400" />
-            </div>
+            <LogOut className="w-4 h-4" />
+            <span>切换用户账号 / 退出登录</span>
           </button>
         </div>
       </div>

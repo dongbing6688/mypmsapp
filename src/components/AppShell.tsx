@@ -1,26 +1,37 @@
 import React from 'react';
 import {
   ArrowLeft,
+  BarChart3,
   ChevronRight,
   ClipboardCheck,
   Home,
   ListChecks,
+  LogOut,
   PlayCircle,
   QrCode,
+  Settings,
   ShieldCheck,
   User,
 } from 'lucide-react';
-import { AppView, ProcessTask, TechnicianProfile } from '../types/mes';
+import {
+  AppView,
+  ProcessTask,
+  RoleMenuItem,
+  UserAccount,
+} from '../types/mes';
 import { formatDurationHMS, getActiveElapsedSeconds } from '../utils/mesLogic';
 
 interface AppShellProps {
   currentView: AppView;
   pageTitle: string;
   canGoBack: boolean;
+  canScan: boolean;
   onBack: () => void;
   onNavigate: (view: AppView) => void;
   onOpenScan: () => void;
-  profile: TechnicianProfile;
+  onLogout: () => void;
+  currentUser: UserAccount;
+  menuItems: RoleMenuItem[];
   activeTask?: ProcessTask;
   nowMs: number;
   claimableCount: number;
@@ -29,14 +40,38 @@ interface AppShellProps {
   children: React.ReactNode;
 }
 
+function getMenuIcon(viewId: AppView): React.FC<{ className?: string }> {
+  switch (viewId) {
+    case 'home':
+      return Home;
+    case 'claim':
+      return ListChecks;
+    case 'execution':
+      return PlayCircle;
+    case 'profile':
+      return User;
+    case 'approval':
+      return ShieldCheck;
+    case 'executive':
+      return BarChart3;
+    case 'admin':
+      return Settings;
+    default:
+      return Home;
+  }
+}
+
 export const AppShell: React.FC<AppShellProps> = ({
   currentView,
   pageTitle,
   canGoBack,
+  canScan,
   onBack,
   onNavigate,
   onOpenScan,
-  profile,
+  onLogout,
+  currentUser,
+  menuItems,
   activeTask,
   nowMs,
   claimableCount,
@@ -44,29 +79,26 @@ export const AppShell: React.FC<AppShellProps> = ({
   approvalCount,
   children,
 }) => {
-  const navItems: {
-    id: AppView;
-    label: string;
-    icon: React.FC<{ className?: string }>;
-    badge?: number;
-  }[] = [
-    { id: 'home', label: '首页/扫码', icon: Home },
-    { id: 'claim', label: '可领工序', icon: ListChecks, badge: claimableCount },
-    { id: 'execution', label: '任务执行', icon: PlayCircle, badge: pendingOrRunningCount },
-    { id: 'profile', label: '个人工时', icon: User },
-  ];
+  const getBadgeCount = (badgeType?: RoleMenuItem['badgeType']): number | undefined => {
+    if (badgeType === 'claimable') return claimableCount;
+    if (badgeType === 'execution') return pendingOrRunningCount;
+    if (badgeType === 'approval') return approvalCount;
+    return undefined;
+  };
 
+  const firstMenuId = menuItems[0]?.id ?? 'home';
   const activeTabId: AppView =
     currentView === 'scan'
       ? 'home'
       : currentView === 'timer' || currentView === 'interrupt'
         ? 'execution'
-        : currentView === 'approval'
-          ? 'profile'
-          : currentView;
+        : menuItems.some((m) => m.id === currentView)
+          ? currentView
+          : firstMenuId;
 
   const activeElapsed = activeTask ? getActiveElapsedSeconds(activeTask, nowMs) : 0;
   const formattedTimer = formatDurationHMS(activeElapsed).formatted;
+  const showMobileBottomNav = currentView !== 'timer' && currentView !== 'interrupt';
 
   return (
     <div className="min-h-screen bg-[#F4F7FB] text-slate-900 flex flex-col lg:flex-row">
@@ -89,42 +121,60 @@ export const AppShell: React.FC<AppShellProps> = ({
           </div>
         </div>
 
-        {/* Technician Identity */}
-        <div className="p-4 border-b border-slate-100">
+        {/* Logged-in User Identity + Switch Account */}
+        <div className="p-4 border-b border-slate-100 space-y-2.5">
           <div className="flex items-center gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200/70">
             <div className="w-10 h-10 rounded-full bg-[#1664FF] text-white font-bold flex items-center justify-center shrink-0">
-              {profile.avatarChar}
+              {currentUser.avatarChar}
             </div>
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2">
                 <span className="font-semibold text-sm text-slate-900 truncate">
-                  {profile.name}
+                  {currentUser.name}
                 </span>
                 <span className="text-[11px] font-medium text-[#1664FF] whitespace-nowrap">
-                  {profile.role}
+                  {currentUser.roleGroupLabel}
                 </span>
               </div>
               <p className="text-xs text-slate-500 truncate mt-0.5 tabular-nums">
-                {profile.employeeId} · {profile.department}
+                {currentUser.employeeId} · {currentUser.department}
               </p>
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={onOpenScan}
-            className="mt-3 w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#1664FF] hover:bg-[#1252D6] text-white text-sm font-semibold transition-colors shadow-sm cursor-pointer"
-          >
-            <QrCode className="w-4 h-4" />
-            <span>扫码入项 / 组件识别</span>
-          </button>
+          <div className="flex items-center gap-2">
+            {canScan && (
+              <button
+                type="button"
+                onClick={onOpenScan}
+                className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-[#1664FF] hover:bg-[#1252D6] text-white text-xs font-semibold transition-colors shadow-sm cursor-pointer whitespace-nowrap"
+              >
+                <QrCode className="w-4 h-4 shrink-0" />
+                <span>扫码入项</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onLogout}
+              className={`${
+                canScan ? 'px-3' : 'w-full'
+              } py-2.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap`}
+            >
+              <LogOut className="w-3.5 h-3.5 shrink-0" />
+              <span>{canScan ? '切换账号' : '切换账号 / 退出登录'}</span>
+            </button>
+          </div>
         </div>
 
-        {/* Primary Sidebar Nav */}
-        <nav aria-label="主工作台导航" className="flex-1 p-3 space-y-1 overflow-y-auto">
-          {navItems.map((item) => {
-            const Icon = item.icon;
+        {/* Role-Scoped Sidebar Nav */}
+        <nav aria-label="当前角色工作台菜单" className="flex-1 p-3 space-y-1 overflow-y-auto">
+          <p className="px-3.5 pb-1.5 text-[11px] font-semibold text-slate-400">
+            {currentUser.roleGroupLabel}专属菜单
+          </p>
+          {menuItems.map((item) => {
+            const Icon = getMenuIcon(item.id);
             const isActive = activeTabId === item.id;
+            const badge = getBadgeCount(item.badgeType);
             return (
               <button
                 key={item.id}
@@ -140,55 +190,26 @@ export const AppShell: React.FC<AppShellProps> = ({
                   <Icon className="w-5 h-5 shrink-0" />
                   <span>{item.label}</span>
                 </span>
-                {typeof item.badge === 'number' && item.badge > 0 && (
+                {typeof badge === 'number' && badge > 0 && (
                   <span
                     className={`px-2 py-0.5 rounded-full text-xs font-semibold tabular-nums ${
                       isActive
                         ? 'bg-[#1664FF] text-white'
-                        : 'bg-slate-100 text-slate-700'
+                        : item.badgeType === 'approval'
+                          ? 'bg-amber-100 text-amber-700'
+                          : 'bg-slate-100 text-slate-700'
                     }`}
                   >
-                    {item.badge}
+                    {badge}
                   </span>
                 )}
               </button>
             );
           })}
-
-          <div className="pt-3 mt-3 border-t border-slate-100">
-            <p className="px-3.5 pb-1.5 text-[11px] font-semibold text-slate-400">
-              主管协同工作台
-            </p>
-            <button
-              type="button"
-              onClick={() => onNavigate('approval')}
-              className={`w-full flex items-center justify-between px-3.5 py-3 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
-                currentView === 'approval'
-                  ? 'bg-blue-50 text-[#1664FF] font-semibold'
-                  : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-              }`}
-            >
-              <span className="flex items-center gap-3 whitespace-nowrap">
-                <ShieldCheck className="w-5 h-5 shrink-0" />
-                <span>主管审批中心</span>
-              </span>
-              {approvalCount > 0 && (
-                <span
-                  className={`px-2 py-0.5 rounded-full text-xs font-semibold tabular-nums ${
-                    currentView === 'approval'
-                      ? 'bg-[#1664FF] text-white'
-                      : 'bg-amber-100 text-amber-700'
-                  }`}
-                >
-                  {approvalCount}
-                </span>
-              )}
-            </button>
-          </div>
         </nav>
 
-        {/* Live Running Timer Mini Widget on Desktop */}
-        {activeTask && (
+        {/* Live Running Timer Mini Widget on Desktop (for shopfloor roles) */}
+        {activeTask && menuItems.some((m) => m.id === 'execution') && (
           <div className="p-4 border-t border-slate-100 bg-slate-50/70">
             <div className="rounded-xl bg-gradient-to-br from-[#1451D2] to-[#1D4ED8] text-white p-3.5 shadow-sm">
               <div className="flex items-center justify-between text-[11px] text-blue-100">
@@ -219,9 +240,9 @@ export const AppShell: React.FC<AppShellProps> = ({
 
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0">
-        {/* Top Cobalt Header Bar (Mobile compact 52px + Desktop contextual breadcrumb header) */}
+        {/* Top Cobalt Header Bar */}
         <header className="sticky top-0 z-30 bg-[#1664FF] lg:bg-white lg:border-b lg:border-slate-200 text-white lg:text-slate-900">
-          <div className="max-w-6xl mx-auto px-4 lg:px-8 h-13 lg:h-16 flex items-center justify-between gap-4">
+          <div className="max-w-6xl mx-auto px-4 lg:px-8 h-13 lg:h-16 flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
               {canGoBack ? (
                 <button
@@ -242,9 +263,9 @@ export const AppShell: React.FC<AppShellProps> = ({
                 <h2 className="text-base lg:text-lg font-bold tracking-tight truncate">
                   {pageTitle}
                 </h2>
-                {currentView === 'home' && (
+                {!canGoBack && (
                   <p className="lg:hidden text-[11px] text-blue-100 truncate">
-                    岗位: {profile.role} · {profile.name}
+                    {currentUser.name} · {currentUser.roleGroupLabel}
                   </p>
                 )}
               </div>
@@ -256,9 +277,11 @@ export const AppShell: React.FC<AppShellProps> = ({
               <div className="hidden lg:flex items-center gap-3">
                 <span className="text-xs text-slate-500 flex items-center gap-1.5">
                   <ClipboardCheck className="w-4 h-4 text-emerald-600" />
-                  <span>当前资质: {profile.role}</span>
+                  <span>
+                    当前角色: {currentUser.roleGroupLabel} · {currentUser.specialtyRole}
+                  </span>
                 </span>
-                {currentView !== 'scan' && (
+                {canScan && currentView !== 'scan' && (
                   <button
                     type="button"
                     onClick={onOpenScan}
@@ -270,28 +293,16 @@ export const AppShell: React.FC<AppShellProps> = ({
                 )}
               </div>
 
-              {/* Mobile Mini-Program Capsule */}
-              <div className="lg:hidden flex items-center h-7 px-2.5 rounded-full bg-black/20 border border-white/25 gap-2 text-xs">
-                <button
-                  type="button"
-                  onClick={() => onNavigate('profile')}
-                  aria-label="个人工时与资质"
-                  className="flex items-center gap-0.5 text-white/95 cursor-pointer"
-                >
-                  <span className="w-1 h-1 rounded-full bg-white" />
-                  <span className="w-1.5 h-1.5 rounded-full bg-white" />
-                  <span className="w-1 h-1 rounded-full bg-white" />
-                </button>
-                <span className="w-px h-3.5 bg-white/30" />
-                <button
-                  type="button"
-                  onClick={onOpenScan}
-                  aria-label="快捷扫码"
-                  className="w-3.5 h-3.5 rounded-full border-2 border-white flex items-center justify-center cursor-pointer"
-                >
-                  <span className="w-1 h-1 rounded-full bg-white" />
-                </button>
-              </div>
+              {/* Mobile Switch User / Logout Button */}
+              <button
+                type="button"
+                onClick={onLogout}
+                aria-label="切换账号或退出登录"
+                className="lg:hidden inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-white/15 hover:bg-white/25 border border-white/25 text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5 shrink-0" />
+                <span>切换账号</span>
+              </button>
             </div>
           </div>
         </header>
@@ -302,16 +313,18 @@ export const AppShell: React.FC<AppShellProps> = ({
         </main>
       </div>
 
-      {/* Mobile Fixed Bottom Navigation Bar (4 tabs, hidden on lg+ and hidden on sub-flows with dedicated sticky CTA) */}
-      {currentView !== 'timer' && currentView !== 'interrupt' && (
+      {/* Mobile Fixed Bottom Navigation Bar (Dynamic per User Role) */}
+      {showMobileBottomNav && (
         <nav
           aria-label="移动端底部导航"
+          data-testid="mobile-role-nav"
           className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200"
         >
           <div className="grid grid-cols-4 h-16 max-w-lg mx-auto">
-            {navItems.map((item) => {
-              const Icon = item.icon;
+            {menuItems.map((item) => {
+              const Icon = getMenuIcon(item.id);
               const isActive = activeTabId === item.id;
+              const badge = getBadgeCount(item.badgeType);
               return (
                 <button
                   key={item.id}
@@ -323,9 +336,9 @@ export const AppShell: React.FC<AppShellProps> = ({
                 >
                   <div className="relative">
                     <Icon className="w-5 h-5" />
-                    {typeof item.badge === 'number' && item.badge > 0 && (
+                    {typeof badge === 'number' && badge > 0 && (
                       <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-[#1664FF] text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
-                        {item.badge}
+                        {badge}
                       </span>
                     )}
                   </div>
@@ -334,7 +347,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                       isActive ? 'font-semibold' : 'font-medium'
                     }`}
                   >
-                    {item.label}
+                    {item.mobileLabel}
                   </span>
                 </button>
               );
